@@ -1,22 +1,16 @@
-import React, { memo, useCallback } from 'react'
+import { memo, useCallback } from 'react'
 import { PopButton } from './ui/pop-button'
-import { profile } from '@/data/profile'
 
-const Navbar = memo(function Navbar() {
+export interface NavbarProps {
+  onResumeClick?: () => void
+}
+
+const Navbar = memo(function Navbar({ onResumeClick }: NavbarProps) {
   const handleProjectsClick = useCallback(() => {
     const projectsEl = document.getElementById('projects')
     if (projectsEl) {
       projectsEl.scrollIntoView({ behavior: 'smooth' })
     }
-  }, [])
-
-  const handleResumeClick = useCallback(() => {
-    const link = document.createElement('a')
-    link.href = profile.personalInfo.resumeUrl || '/resume.pdf'
-    link.download = profile.personalInfo.resumeDownloadName || 'Resume.pdf'
-    document.body.appendChild(link)
-    link.click()
-    document.body.removeChild(link)
   }, [])
 
   return (
@@ -33,7 +27,7 @@ const Navbar = memo(function Navbar() {
           Projects
         </PopButton>
         <PopButton
-          onClick={handleResumeClick}
+          onClick={onResumeClick}
           className="px-5 py-2 text-xs sm:text-sm tracking-wider"
         >
           Resume

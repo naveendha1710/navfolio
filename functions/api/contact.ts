@@ -230,22 +230,36 @@ export const onRequestPost = async (context: ContactEventContext) => {
     }
   }
 
+  const sheetsWebhookUrl = env.SHEETS_WEBHOOK_URL?.trim();
+  if (!sheetsWebhookUrl) {
+    console.error('[Contact API] SHEETS_WEBHOOK_URL is not configured.');
+    return jsonResponse(
+      { success: false, error: 'Email service is not configured.' },
+      500,
+      corsHeaders
+    );
+  }
+
   await recordRateLimit(ipCacheKey, emailCacheKey);
 
-  const sheetsWebhookUrl = env.SHEETS_WEBHOOK_URL;
-  if (sheetsWebhookUrl) {
-    try {
-      await logToSheets(sheetsWebhookUrl, trimmedEmail, env.WEBHOOK_SECRET);
-    } catch (sheetErr: unknown) {
-      const msg = sheetErr instanceof Error ? sheetErr.message : String(sheetErr);
-      console.warn('[Sheets Log Warning]', msg);
-    }
+  const delivered = await sendResumeViaAppsScript(
+    sheetsWebhookUrl,
+    trimmedEmail,
+    env.WEBHOOK_SECRET
+  );
+
+  if (!delivered) {
+    return jsonResponse(
+      { success: false, error: 'Failed to send resume. Please try again.' },
+      502,
+      corsHeaders
+    );
   }
 
   return jsonResponse(
     {
       success: true,
-      message: 'Thank you! Your message has been received.',
+      message: 'Resume sent! Check your inbox.',
     },
     200,
     corsHeaders
@@ -253,46 +267,52 @@ export const onRequestPost = async (context: ContactEventContext) => {
 };
 
 /**
- * Sends a GET request with hardcoded metadata and the validated email to the Google Apps Script webhook.
+ * Dispatches a POST JSON webhook to Google Apps Script for Drive PDF email delivery and lead logging.
  */
-async function logToSheets(
+async function sendResumeViaAppsScript(
   webhookUrl: string,
   email: string,
   webhookSecret?: string
-): Promise<void> {
+): Promise<boolean> {
   const timestamp = new Date().toISOString().replace('T', ' ').substring(0, 19) + ' UTC';
 
-  const params = new URLSearchParams({
-    timestamp,
-    email,
-    mailSent: 'Yes',
-    mailContent: 'Portfolio Lead Submission',
-    mailLink: `mailto:${email}`,
-  });
-
-  if (webhookSecret) {
-    params.set('secret', webhookSecret);
-  }
-
-  const cleanWebhookUrl = webhookUrl.trim();
-  const targetUrl = cleanWebhookUrl.includes('?')
-    ? `${cleanWebhookUrl}&${params.toString()}`
-    : `${cleanWebhookUrl}?${params.toString()}`;
-
   try {
-    const res = await fetch(targetUrl, {
-      method: 'GET',
+    const res = await fetch(webhookUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({
+        email,
+        timestamp,
+        secret: webhookSecret || '',
+      }),
       redirect: 'follow',
     });
 
-    if (res.status >= 200 && res.status < 300) {
-      console.log('[Sheets Logging Success] Successfully logged lead to Google Sheets');
-    } else {
-      const bodyText = await res.text().catch(() => '');
-      console.error(`[Sheets Logging Failed] HTTP Status ${res.status}: ${bodyText}`);
+    const bodyText = await res.text().catch(() => '');
+    let data: { ok?: boolean; error?: string; message?: string } | null = null;
+    if (bodyText) {
+      try {
+        data = JSON.parse(bodyText) as { ok?: boolean; error?: string; message?: string };
+      } catch {
+        data = null;
+      }
     }
+
+    if (res.ok && data?.ok === true) {
+      console.log('[Apps Script Success] Resume delivered and lead logged.');
+      return true;
+    }
+
+    console.error(
+      `[Apps Script Error] HTTP Status ${res.status}, ok=${String(data?.ok)}, body=${bodyText.substring(0, 200)}`
+    );
+    return false;
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
-    console.error('[Sheets Logging Exception] Failed to send request to Google Apps Script:', msg);
+    console.error('[Apps Script Exception] Request failed:', msg);
+    return false;
   }
 }

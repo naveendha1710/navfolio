@@ -17,8 +17,8 @@ export interface ProfileData {
     title: string;
     description: string;
     email: string;
-    resumeDownloadName: string;
-    resumeUrl: string;
+    resumeDownloadName?: string;
+    resumeUrl?: string;
   };
   socialLinks: {
     github: SocialLink;
@@ -39,8 +39,6 @@ export const profile: ProfileData = {
     title: "Full Stack & AI Engineer",
     description: "Portfolio of Alex Rivera — Full Stack Developer & AI Engineer.",
     email: "alex.rivera@example.com",
-    resumeDownloadName: "Resume.pdf",
-    resumeUrl: "/resume.pdf",
   },
   socialLinks: {
     github: {

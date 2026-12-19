@@ -1,6 +1,8 @@
 import {
+  forwardRef,
   useEffect,
   useId,
+  useImperativeHandle,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -205,7 +207,11 @@ export interface CurvedInputProps {
   style?: CSSProperties;
 }
 
-export const CurvedInput = ({
+export interface CurvedInputHandle {
+  focus: () => void;
+}
+
+export const CurvedInput = forwardRef<CurvedInputHandle, CurvedInputProps>(({
   value,
   defaultValue = '',
   onChange,
@@ -236,7 +242,7 @@ export const CurvedInput = ({
   icon,
   className = '',
   style
-}: CurvedInputProps) => {
+}, ref) => {
   const uid = useId().replace(/:/g, '');
   const layoutPathId = `ci-text-${uid}`;
   const buttonPathId = `ci-btn-${uid}`;
@@ -248,6 +254,16 @@ export const CurvedInput = ({
   const textRef = useRef<SVGTextElement | null>(null);
   const btnMeasureRef = useRef<SVGTextElement | null>(null);
   const scrollRef = useRef(0);
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      focus: () => {
+        inputRef.current?.focus({ preventScroll: true });
+      },
+    }),
+    []
+  );
 
   const [w, setW] = useState(0);
   const [innerValue, setInnerValue] = useState(defaultValue);
@@ -623,6 +639,8 @@ export const CurvedInput = ({
       />
     </form>
   );
-};
+});
+
+CurvedInput.displayName = 'CurvedInput';
 
 export default CurvedInput;

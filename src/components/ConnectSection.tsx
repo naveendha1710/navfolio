@@ -1,5 +1,5 @@
-import React, { useState, useEffect, useRef, Suspense } from 'react';
-import CurvedInput from './ui/curved-input';
+import { forwardRef, useState, useEffect, useImperativeHandle, useRef, Suspense } from 'react';
+import CurvedInput, { type CurvedInputHandle } from './ui/curved-input';
 
 declare global {
   interface Window {
@@ -30,18 +30,33 @@ export interface ConnectSectionProps {
   className?: string;
 }
 
-export const ConnectSection: React.FC<ConnectSectionProps> = ({
+export interface ConnectSectionHandle {
+  focusInput: () => void;
+}
+
+export const ConnectSection = forwardRef<ConnectSectionHandle, ConnectSectionProps>(({
   apiEndpoint = '/api/contact',
   className = '',
-}) => {
+}, ref) => {
   const [email, setEmail] = useState('');
   const [honeypot, setHoneypot] = useState('');
   const [turnstileToken, setTurnstileToken] = useState('');
   const [status, setStatus] = useState<'idle' | 'loading' | 'success' | 'error'>('idle');
   const [message, setMessage] = useState('');
 
+  const curvedInputRef = useRef<CurvedInputHandle | null>(null);
   const turnstileContainerRef = useRef<HTMLDivElement | null>(null);
   const turnstileWidgetIdRef = useRef<string | null>(null);
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      focusInput: () => {
+        curvedInputRef.current?.focus();
+      },
+    }),
+    []
+  );
 
   useEffect(() => {
     if (!TURNSTILE_SITE_KEY) return;
@@ -155,7 +170,7 @@ export const ConnectSection: React.FC<ConnectSectionProps> = ({
 
       if (response.ok && (data?.success || data?.status === 'success')) {
         setStatus('success');
-        setMessage(data?.message || 'Check your inbox.');
+        setMessage(data?.message || 'Resume sent! Check your inbox.');
         setEmail('');
         resetTurnstile();
       } else if (response.status === 429) {
@@ -205,9 +220,10 @@ export const ConnectSection: React.FC<ConnectSectionProps> = ({
       <div className="w-full max-w-lg">
         <Suspense fallback={null}>
           <CurvedInput
+            ref={curvedInputRef}
             theme="light"
-            placeholder="Enter your email to connect..."
-            buttonText={status === 'loading' ? 'Sending...' : 'Get Started'}
+            placeholder="Enter your email to get my resume..."
+            buttonText={status === 'loading' ? 'Sending...' : 'Send Resume'}
             value={email}
             onChange={(val) => {
               setEmail(val);
@@ -240,7 +256,7 @@ export const ConnectSection: React.FC<ConnectSectionProps> = ({
       {/* Feedback Messages */}
       {status === 'success' && (
         <div className="mt-4 text-center text-sm font-medium text-emerald-600 transition-opacity duration-300">
-          {message || 'Check your inbox.'}
+          {message || 'Resume sent! Check your inbox.'}
         </div>
       )}
       {status === 'error' && (
@@ -250,6 +266,8 @@ export const ConnectSection: React.FC<ConnectSectionProps> = ({
       )}
     </div>
   );
-};
+});
+
+ConnectSection.displayName = 'ConnectSection';
 
 export default ConnectSection;
