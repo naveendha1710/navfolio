@@ -19,9 +19,6 @@ dist-ssr
 .dev.env
 .dev.vars
 
-# Local personal profile data (use profile.example.tsx as template)
-src/data/profile.tsx
-
 # Lead data & private spreadsheets
 *.xlsx
 backend/portfolio_leads.xlsx
