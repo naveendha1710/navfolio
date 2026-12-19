@@ -2,10 +2,6 @@
 /assets/*
   Cache-Control: public, max-age=31536000, immutable
 
-# PDFs served from public/
-/*.pdf
-  Cache-Control: public, max-age=86400
-
 # index.html must never be cached (always check for new deployments)
 /index.html
   Cache-Control: no-cache, no-store, must-revalidate

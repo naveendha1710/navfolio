@@ -31,6 +31,7 @@ const LineHoverLink = lazy(() => import('./components/ui/line-hover-link'))
 const SquigglyText = lazy(() => import('./components/ui/squiggly-text'))
 const MobileDesktopNotice = lazy(() => import('./components/ui/mobile-desktop-notice'))
 const ConnectSection = lazy(() => import('./components/ConnectSection'))
+import type { ConnectSectionHandle } from './components/ConnectSection'
 import { profile, sampleBookPages } from './data/profile'
 
 gsap.registerPlugin(ScrollTrigger)
@@ -87,15 +88,23 @@ const CopyableContactLink = ({
 
 export default function App() {
   const [showCard, setShowCard] = useState(false)
-  const [lanyardReady, setLanyardReady] = useState(false) // delayed mount to let OGL context release
+  const [heroInView, setHeroInView] = useState(true)
+  const [pageVisible, setPageVisible] = useState(() =>
+    typeof document !== 'undefined' ? !document.hidden : true
+  )
   const [showScrollHint, setShowScrollHint] = useState(false)
   const [isBookOpen, setIsBookOpen] = useState(false)
   // Defer FaultyTerminal mount until after the first paint so OGL/WebGL
   // initialisation does not compete with the LCP text render.
   const [faultyReady, setFaultyReady] = useState(false)
 
+  const heroSectionRef = useRef<HTMLDivElement | null>(null)
   const section3Ref = useRef<HTMLDivElement | null>(null)
   const combinedSectionsRef = useRef<HTMLDivElement | null>(null)
+  const connectSectionRef = useRef<ConnectSectionHandle | null>(null)
+  const connectScrollTimeoutRef = useRef<number | null>(null)
+
+  const heroActive = heroInView && pageVisible
 
   const { scrollYProgress: combinedScroll } = useScroll({
     target: combinedSectionsRef,
@@ -141,23 +150,60 @@ export default function App() {
     }
   }, [])
 
-  // Stable callback - won't change between renders
+  // Stable callbacks - won't change between renders
   const handleCardClick = useCallback(() => {
     setShowCard(prev => !prev)
   }, [])
 
-  // Delay Lanyard mount by 250ms after showCard=true so FaultyTerminal's OGL
-  // WebGL context has time to fully release before Three.js creates its own context
-  useEffect(() => {
-    if (!showCard) {
-      setLanyardReady(false)
-      return
+  const handleCloseCard = useCallback(() => {
+    setShowCard(false)
+  }, [])
+
+  const handleResumeClick = useCallback(() => {
+    void import('./components/ConnectSection')
+    const connectEl = document.getElementById('connect')
+    if (connectEl) {
+      connectEl.scrollIntoView({ behavior: 'smooth', block: 'center' })
     }
-    const timer = setTimeout(() => {
-      setLanyardReady(true)
-    }, 250)
-    return () => clearTimeout(timer)
-  }, [showCard])
+    if (connectScrollTimeoutRef.current !== null) {
+      window.clearTimeout(connectScrollTimeoutRef.current)
+    }
+    connectScrollTimeoutRef.current = window.setTimeout(() => {
+      connectSectionRef.current?.focusInput()
+      connectScrollTimeoutRef.current = null
+    }, 450)
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      if (connectScrollTimeoutRef.current !== null) {
+        window.clearTimeout(connectScrollTimeoutRef.current)
+      }
+    }
+  }, [])
+
+  // Pause hero WebGL loops whenever Section 1 leaves the viewport or tab is hidden
+  useEffect(() => {
+    const el = heroSectionRef.current
+    if (!el || typeof IntersectionObserver === 'undefined') return
+
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        setHeroInView(entry.isIntersecting)
+      },
+      { threshold: 0.05 }
+    )
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [])
+
+  useEffect(() => {
+    const handleVisibilityChange = () => {
+      setPageVisible(!document.hidden)
+    }
+    document.addEventListener('visibilitychange', handleVisibilityChange)
+    return () => document.removeEventListener('visibilitychange', handleVisibilityChange)
+  }, [])
 
   // Stable callback - won't cause re-renders on InteractiveBook parent
   const handleBookOpenChange = useCallback((isOpen: boolean) => {
@@ -188,7 +234,7 @@ export default function App() {
   return (
     <div className="min-h-screen bg-[#05070a] text-slate-100 relative font-sans selection:bg-purple-500/30 selection:text-purple-300">
       {/* Top Transparent Navbar */}
-      <Navbar />
+      <Navbar onResumeClick={handleResumeClick} />
 
       {/* Mobile Desktop Recommendation Notice Overlay */}
       <Suspense fallback={null}>
@@ -204,7 +250,7 @@ export default function App() {
       />
 
       {/* Section 1: Hero */}
-      <div className="relative min-h-screen w-full overflow-hidden">
+      <div ref={heroSectionRef} className="relative min-h-screen w-full overflow-hidden">
         {/* FaultyTerminal — lazy + deferred so WebGL doesn't block first paint */}
         <div className="fixed inset-0 z-0 opacity-90 pointer-events-none">
           {faultyReady && (
@@ -214,7 +260,8 @@ export default function App() {
                 gridMul={FAULTY_GRID_MUL}
                 digitSize={1.1}
                 timeScale={1}
-                pause={false}
+                pause={!heroActive}
+                lowPower={showCard}
                 scanlineIntensity={1}
                 glitchAmount={1}
                 flickerAmount={1}
@@ -242,7 +289,12 @@ export default function App() {
         <div className={lanyardContainerClass}>
           {showCard && (
             <Suspense fallback={null}>
-              <Lanyard position={LANYARD_POSITION} gravity={LANYARD_GRAVITY} />
+              <Lanyard
+                position={LANYARD_POSITION}
+                gravity={LANYARD_GRAVITY}
+                active={heroActive && showCard}
+                onClose={handleCloseCard}
+              />
             </Suspense>
           )}
         </div>
@@ -374,7 +426,7 @@ export default function App() {
         </Suspense>
 
         {/* Section 6: Fluid Morph Background Section with FAQ Accordion (Left) & Contact Links (Right) & CurvedInput (Bottom Center) */}
-        <section className="relative z-30 w-full min-h-[650px] sm:min-h-[850px] flex flex-col items-center justify-center px-6 sm:px-12 lg:px-16 py-20 overflow-hidden">
+        <section id="connect" className="relative z-30 w-full min-h-[650px] sm:min-h-[850px] flex flex-col items-center justify-center px-6 sm:px-12 lg:px-16 py-20 overflow-hidden">
           {/* Seamless top gradient fade from Projects section (#f6f6f8) into Fluid Morph shapes */}
           <div className="absolute top-0 inset-x-0 h-44 bg-gradient-to-b from-[#f6f6f8] via-[#f6f6f8]/75 to-transparent z-10 pointer-events-none" />
           <Suspense fallback={null}>
@@ -456,7 +508,7 @@ export default function App() {
           {/* Functional Lead Collection & Resume Emailer */}
           <div className="relative z-20 w-full flex justify-center pt-14 sm:pt-20">
             <Suspense fallback={<div className="w-full max-w-lg min-h-[60px]" />}>
-              <ConnectSection />
+              <ConnectSection ref={connectSectionRef} />
             </Suspense>
           </div>
         </section>

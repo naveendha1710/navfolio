@@ -9,6 +9,7 @@ export interface FaultyTerminalProps extends React.HTMLAttributes<HTMLDivElement
   digitSize?: number;
   timeScale?: number;
   pause?: boolean;
+  lowPower?: boolean;
   scanlineIntensity?: number;
   glitchAmount?: number;
   flickerAmount?: number;
@@ -247,6 +248,7 @@ function FaultyTerminal({
   digitSize = 1.6,
   timeScale = 1,
   pause = false,
+  lowPower = false,
   scanlineIntensity = 1,
   glitchAmount = 1,
   flickerAmount = 1,
@@ -257,7 +259,7 @@ function FaultyTerminal({
   tint = '#a43c6f',
   mouseReact = true,
   mouseStrength = 0.4,
-  dpr = Math.min(window.devicePixelRatio || 1, 2),
+  dpr,
   pageLoadAnimation = false,
   brightness = 0.7,
   className = '',
@@ -267,17 +269,41 @@ function FaultyTerminal({
   const containerRef = useRef<HTMLDivElement>(null);
   const programRef = useRef<Program | null>(null);
   const rendererRef = useRef<Renderer | null>(null);
+  const meshRef = useRef<Mesh | null>(null);
+  const resizeRef = useRef<(() => void) | null>(null);
+  const updateLoopRef = useRef<((t: number) => void) | null>(null);
+
   const mouseRef = useRef({ x: 0.5, y: 0.5 });
   const smoothMouseRef = useRef({ x: 0.5, y: 0.5 });
-  const frozenTimeRef = useRef(0);
   const rafRef = useRef<number>(0);
   const loadAnimationStartRef = useRef<number>(0);
-  const timeOffsetRef = useRef<number>(Math.random() * 100);
+  const simTimeRef = useRef<number>(Math.random() * 100);
+  const lastFrameMsRef = useRef<number>(0);
+  const lastRenderMsRef = useRef<number>(0);
+
+  const effectiveDpr = useMemo(() => {
+    const cap = lowPower ? 0.75 : 1;
+    const device = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+    return dpr !== undefined ? Math.min(dpr, cap) : Math.min(device, cap);
+  }, [dpr, lowPower]);
+
+  const pauseRef = useRef(pause);
+  const lowPowerRef = useRef(lowPower);
+  const timeScaleRef = useRef(timeScale);
+  const pageLoadAnimationRef = useRef(pageLoadAnimation);
+  const effectiveDprRef = useRef(effectiveDpr);
+
+  pauseRef.current = pause;
+  lowPowerRef.current = lowPower;
+  timeScaleRef.current = timeScale;
+  pageLoadAnimationRef.current = pageLoadAnimation;
+  effectiveDprRef.current = effectiveDpr;
 
   const tintVec = useMemo(() => hexToRgb(tint), [tint]);
   const ditherValue = useMemo(() => (typeof dither === 'boolean' ? (dither ? 1 : 0) : dither), [dither]);
 
   const handleMouseMove = useCallback((e: MouseEvent) => {
+    if (pauseRef.current) return;
     const ctn = containerRef.current;
     if (!ctn) return;
     const rect = ctn.getBoundingClientRect();
@@ -287,14 +313,21 @@ function FaultyTerminal({
     mouseRef.current = { x, y };
   }, []);
 
-  // WebGL Renderer Setup (Mounted once)
+  // WebGL Renderer Setup (Mounted once per mouseReact setting)
   useEffect(() => {
     const ctn = containerRef.current;
     if (!ctn) return;
 
     let renderer: Renderer;
     try {
-      renderer = new Renderer({ dpr, alpha: false });
+      renderer = new Renderer({
+        dpr: effectiveDprRef.current,
+        alpha: false,
+        antialias: false,
+        depth: false,
+        stencil: false,
+        powerPreference: 'high-performance',
+      });
     } catch (err) {
       console.warn('[FaultyTerminal] ❌ WebGL initialize error:', err);
       return;
@@ -314,7 +347,7 @@ function FaultyTerminal({
       vertex: vertexShader,
       fragment: fragmentShader,
       uniforms: {
-        iTime: { value: 0 },
+        iTime: { value: simTimeRef.current },
         iResolution: {
           value: new Float32Array([gl.canvas.width || initialW, gl.canvas.height || initialH, initialAspect])
         },
@@ -342,40 +375,62 @@ function FaultyTerminal({
     programRef.current = program;
 
     const mesh = new Mesh(gl, { geometry, program });
+    meshRef.current = mesh;
 
     function resize() {
       if (!ctn || !renderer || !programRef.current) return;
+      renderer.dpr = effectiveDprRef.current;
       const width = ctn.offsetWidth || window.innerWidth || 800;
       const height = ctn.offsetHeight || window.innerHeight || 600;
       renderer.setSize(width, height);
-      
+
       const aspect = height > 0 ? width / height : 1;
       const resUniform = programRef.current.uniforms.iResolution.value as Float32Array;
       resUniform[0] = gl.canvas.width || width;
       resUniform[1] = gl.canvas.height || height;
       resUniform[2] = aspect;
     }
+    resizeRef.current = resize;
 
-    const resizeObserver = new ResizeObserver(() => resize());
+    const resizeObserver = new ResizeObserver(() => {
+      resize();
+      if (pauseRef.current && meshRef.current) {
+        try {
+          renderer.render({ scene: meshRef.current });
+        } catch {
+          // silent render catch
+        }
+      }
+    });
     resizeObserver.observe(ctn);
     resize();
 
     const update = (t: number) => {
+      if (pauseRef.current) {
+        rafRef.current = 0;
+        return;
+      }
+
       rafRef.current = requestAnimationFrame(update);
 
-      if (pageLoadAnimation && loadAnimationStartRef.current === 0) {
+      const minFrameTime = lowPowerRef.current ? 1000 / 30 : 0;
+      if (minFrameTime > 0 && lastRenderMsRef.current > 0 && t - lastRenderMsRef.current < minFrameTime) {
+        return;
+      }
+
+      const rawDeltaMs = lastFrameMsRef.current > 0 ? t - lastFrameMsRef.current : 16.67;
+      const clampedDeltaSec = Math.min(Math.max(rawDeltaMs, 0), 50) * 0.001;
+      lastFrameMsRef.current = t;
+      lastRenderMsRef.current = t;
+
+      if (pageLoadAnimationRef.current && loadAnimationStartRef.current === 0) {
         loadAnimationStartRef.current = t;
       }
 
-      if (!pause) {
-        const elapsed = (t * 0.001 + timeOffsetRef.current) * timeScale;
-        program.uniforms.iTime.value = elapsed;
-        frozenTimeRef.current = elapsed;
-      } else {
-        program.uniforms.iTime.value = frozenTimeRef.current;
-      }
+      simTimeRef.current += clampedDeltaSec * timeScaleRef.current;
+      program.uniforms.iTime.value = simTimeRef.current;
 
-      if (pageLoadAnimation && loadAnimationStartRef.current > 0) {
+      if (pageLoadAnimationRef.current && loadAnimationStartRef.current > 0) {
         const animationDuration = 2000;
         const animationElapsed = t - loadAnimationStartRef.current;
         const progress = Math.min(animationElapsed / animationDuration, 1);
@@ -396,25 +451,78 @@ function FaultyTerminal({
 
       try {
         renderer.render({ scene: mesh });
-      } catch (e) {
+      } catch {
         // silent render loop catch
       }
     };
-    rafRef.current = requestAnimationFrame(update);
+    updateLoopRef.current = update;
+
     ctn.appendChild(gl.canvas);
+
+    if (pauseRef.current) {
+      try {
+        renderer.render({ scene: mesh });
+      } catch {
+        // silent render catch
+      }
+    } else {
+      rafRef.current = requestAnimationFrame(update);
+    }
 
     if (mouseReact) window.addEventListener('mousemove', handleMouseMove, { passive: true });
 
     return () => {
-      console.log('[FaultyTerminal] Cleanup — destroying OGL context');
-      cancelAnimationFrame(rafRef.current);
+      if (rafRef.current) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = 0;
+      }
+      updateLoopRef.current = null;
+      resizeRef.current = null;
+      meshRef.current = null;
+      rendererRef.current = null;
+      programRef.current = null;
       resizeObserver.disconnect();
-      // Always attempt removal — avoids leak if mouseReact changes between renders
       window.removeEventListener('mousemove', handleMouseMove);
       if (gl.canvas.parentElement === ctn) ctn.removeChild(gl.canvas);
       loadAnimationStartRef.current = 0;
+      lastFrameMsRef.current = 0;
+      lastRenderMsRef.current = 0;
     };
-  }, [dpr, handleMouseMove, mouseReact]); // mouseReact added to re-bind correctly when toggled
+  }, [handleMouseMove, mouseReact]);
+
+  // True pause/resume control without tearing down WebGL context or stacking rAF loops
+  useEffect(() => {
+    pauseRef.current = pause;
+    if (pause) {
+      if (rafRef.current) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = 0;
+      }
+      lastFrameMsRef.current = 0;
+      lastRenderMsRef.current = 0;
+    } else if (updateLoopRef.current && rafRef.current === 0) {
+      lastFrameMsRef.current = 0;
+      lastRenderMsRef.current = 0;
+      rafRef.current = requestAnimationFrame(updateLoopRef.current);
+    }
+  }, [pause]);
+
+  // Resize cleanly when lowPower / effectiveDpr toggles
+  useEffect(() => {
+    effectiveDprRef.current = effectiveDpr;
+    const renderer = rendererRef.current;
+    const mesh = meshRef.current;
+    if (!renderer || !resizeRef.current) return;
+    renderer.dpr = effectiveDpr;
+    resizeRef.current();
+    if (mesh) {
+      try {
+        renderer.render({ scene: mesh });
+      } catch {
+        // silent render catch
+      }
+    }
+  }, [effectiveDpr]);
 
   // Dynamic Uniform Updates (Re-apply immediately on HMR or Prop Change)
   useEffect(() => {
