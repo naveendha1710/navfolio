@@ -1,6 +1,6 @@
 /* eslint-disable react/no-unknown-property */
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { Canvas, extend, useFrame } from '@react-three/fiber';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Canvas, extend, useFrame, useThree } from '@react-three/fiber';
 import { useTexture, Environment, Lightformer } from '@react-three/drei';
 import { BallCollider, CuboidCollider, Physics, RigidBody, useRopeJoint, useSphericalJoint } from '@react-three/rapier';
 import { MeshLineGeometry, MeshLineMaterial } from 'meshline';
@@ -20,6 +20,8 @@ export interface LanyardProps {
   imageFit?: 'cover' | 'contain';
   lanyardImage?: string | null;
   lanyardWidth?: number;
+  active?: boolean;
+  onClose?: () => void;
 }
 
 // Generate 3D Extruded Geometry with Curved Rounded Corners
@@ -125,9 +127,14 @@ export default function Lanyard({
   backImage = null,
   imageFit = 'cover',
   lanyardImage = null,
-  lanyardWidth = 1
+  lanyardWidth = 1,
+  active = true,
+  onClose
 }: LanyardProps) {
   const [isMobile, setIsMobile] = useState(() => typeof window !== 'undefined' && window.innerWidth < 768);
+  const [isIdle, setIsIdle] = useState(false);
+  const glCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const contextLostHandlerRef = useRef<((e: Event) => void) | null>(null);
 
   useEffect(() => {
     const handleResize = () => setIsMobile(window.innerWidth < 768);
@@ -135,8 +142,34 @@ export default function Lanyard({
     return () => window.removeEventListener('resize', handleResize);
   }, []);
 
+  useEffect(() => {
+    return () => {
+      if (glCanvasRef.current && contextLostHandlerRef.current) {
+        glCanvasRef.current.removeEventListener('webglcontextlost', contextLostHandlerRef.current);
+      }
+      glCanvasRef.current = null;
+      contextLostHandlerRef.current = null;
+    };
+  }, []);
+
+  const handleIdleChange = useCallback((idle: boolean) => {
+    setIsIdle(idle);
+  }, []);
+
   return (
     <div className="w-full h-full relative flex justify-center items-center">
+      {/* Minimal High-Contrast Close Button */}
+      {onClose && (
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Close 3D ID Card"
+          className="cursor-pointer absolute top-16 right-4 sm:top-14 sm:right-6 z-30 flex h-9 w-9 items-center justify-center rounded-full bg-[#0a0a0c]/85 text-[#edcee2] border border-[#edcee2]/40 shadow-lg backdrop-blur-sm transition-transform duration-150 hover:scale-105 hover:bg-[#a14a6e] hover:text-white active:scale-95"
+        >
+          <span aria-hidden="true" className="text-lg leading-none font-bold">×</span>
+        </button>
+      )}
+
       {/* Background Watermark */}
       <div className="absolute inset-0 flex items-center justify-center pointer-events-none select-none z-0">
         <span className="text-5xl sm:text-7xl font-black text-white/5 tracking-wider">
@@ -148,24 +181,30 @@ export default function Lanyard({
       <div className="relative z-10 w-full h-full" style={{ background: 'transparent' }}>
         <Canvas
           camera={{ position: position, fov: fov }}
-          dpr={[1, isMobile ? 1.5 : 2]}
+          frameloop={!active ? 'never' : isIdle ? 'demand' : 'always'}
+          dpr={[1, 1.5]}
           style={{ background: 'transparent' }}
           gl={{
             alpha: transparent,
             powerPreference: 'high-performance',
-            antialias: !isMobile,
+            antialias: true,
             preserveDrawingBuffer: false,
           }}
           onCreated={({ gl }) => {
             gl.setClearColor(new THREE.Color(0x000000), transparent ? 0 : 1);
-            gl.domElement.addEventListener('webglcontextlost', (e) => {
+            const handleContextLost = (e: Event) => {
               e.preventDefault();
-            }, false);
+            };
+            glCanvasRef.current = gl.domElement;
+            contextLostHandlerRef.current = handleContextLost;
+            gl.domElement.addEventListener('webglcontextlost', handleContextLost, false);
           }}
         >
           <ambientLight intensity={Math.PI} />
-          <Physics gravity={gravity} timeStep={isMobile ? 1 / 30 : 1 / 60}>
+          <Physics gravity={gravity} timeStep={isMobile ? 1 / 30 : 1 / 60} paused={!active || isIdle}>
             <Band
+              active={active}
+              onIdleChange={handleIdleChange}
               isMobile={isMobile}
               frontImage={frontImage || idCardImg}
               backImage={backImage}
@@ -174,7 +213,7 @@ export default function Lanyard({
               lanyardWidth={lanyardWidth}
             />
           </Physics>
-          <Environment blur={0.75}>
+          <Environment resolution={64} frames={1} blur={0.75}>
             <Lightformer
               intensity={2}
               color="white"
@@ -210,9 +249,14 @@ export default function Lanyard({
   );
 }
 
+const BAND_IDLE_EPSILON_SQ = 1e-8;
+const SETTLE_GRACE_MS = 1500;
+
 function Band({
   maxSpeed = 50,
   minSpeed = 0,
+  active = true,
+  onIdleChange,
   isMobile = false,
   frontImage = idCardImg,
   backImage = null,
@@ -222,6 +266,8 @@ function Band({
 }: {
   maxSpeed?: number;
   minSpeed?: number;
+  active?: boolean;
+  onIdleChange: (idle: boolean) => void;
   isMobile?: boolean;
   frontImage?: string | null;
   backImage?: string | null;
@@ -229,6 +275,7 @@ function Band({
   lanyardImage?: string | null;
   lanyardWidth?: number;
 }) {
+  const invalidate = useThree((state) => state.invalidate);
   const band = useRef<any>(null);
   const fixed = useRef<any>(null);
   const j1 = useRef<any>(null);
@@ -236,16 +283,31 @@ function Band({
   const j3 = useRef<any>(null);
   const card = useRef<any>(null);
 
-  // Stable reusable vectors — allocated once, mutated in-place each frame
+  const lastInteractionRef = useRef<number>(typeof performance !== 'undefined' ? performance.now() : 0);
+  const hasInitialBandPointsRef = useRef(false);
+
+  // Stable reusable vectors and scratch structs — allocated once, mutated in-place each frame
   const vec = useMemo(() => new THREE.Vector3(), []);
   const ang = useMemo(() => new THREE.Vector3(), []);
   const rot = useMemo(() => new THREE.Vector3(), []);
   const dir = useMemo(() => new THREE.Vector3(), []);
+  const angvelScratch = useMemo(() => ({ x: 0, y: 0, z: 0 }), []);
+  const kinematicScratch = useMemo(() => ({ x: 0, y: 0, z: 0 }), []);
+  const prevCtrlPts = useMemo(
+    () => [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()],
+    []
+  );
+  const segmentCount = isMobile ? 16 : 32;
+  const sampledPoints = useMemo(
+    () => Array.from({ length: segmentCount + 1 }, () => new THREE.Vector3()),
+    [segmentCount]
+  );
 
   const segmentProps = { type: 'dynamic' as const, canSleep: true, colliders: false as const, angularDamping: 4, linearDamping: 4 };
 
   // Load raw id_card_web.png texture
-  const frontTex = useTexture(frontImage || idCardImg);
+  const resolvedFrontImage = frontImage || idCardImg;
+  const frontTex = useTexture(resolvedFrontImage);
   frontTex.colorSpace = THREE.SRGBColorSpace;
 
   // Band texture and card geometry — created once, disposed on unmount
@@ -278,8 +340,20 @@ function Band({
       defaultBandTex.dispose();
       bandGeometry.dispose();
       bandMaterial.dispose();
+      frontTex.dispose();
+      useTexture.clear(resolvedFrontImage);
     };
-  }, [cardGeometry, defaultBandTex, bandGeometry, bandMaterial]);
+  }, [cardGeometry, defaultBandTex, bandGeometry, bandMaterial, frontTex, resolvedFrontImage]);
+
+  useEffect(() => {
+    hasInitialBandPointsRef.current = false;
+  }, [segmentCount]);
+
+  useEffect(() => {
+    if (active) {
+      invalidate();
+    }
+  }, [active, invalidate]);
 
   const [curve] = useState(
     () =>
@@ -303,21 +377,35 @@ function Band({
     }
   }, [hovered, dragged]);
 
+  const wakeBodies = useCallback(() => {
+    lastInteractionRef.current = performance.now();
+    onIdleChange(false);
+    [card, j1, j2, j3, fixed].forEach((ref) => ref.current?.wakeUp?.());
+    invalidate();
+  }, [onIdleChange, invalidate]);
+
   useFrame((state, delta) => {
+    if (!active) return;
+
     if (dragged) {
       vec.set(state.pointer.x, state.pointer.y, 0.5).unproject(state.camera);
       dir.copy(vec).sub(state.camera.position).normalize();
       vec.add(dir.multiplyScalar(state.camera.position.length()));
       [card, j1, j2, j3, fixed].forEach(ref => ref.current?.wakeUp());
-      card.current?.setNextKinematicTranslation({ x: vec.x - dragged.x, y: vec.y - dragged.y, z: vec.z - dragged.z });
+      kinematicScratch.x = vec.x - dragged.x;
+      kinematicScratch.y = vec.y - dragged.y;
+      kinematicScratch.z = vec.z - dragged.z;
+      card.current?.setNextKinematicTranslation(kinematicScratch);
     }
-    if (fixed.current) {
+
+    if (fixed.current && j1.current && j2.current && j3.current && card.current) {
+      const clampedDelta = Math.min(delta, 0.05);
       [j1, j2].forEach((ref: any) => {
         if (!ref.current.lerped) ref.current.lerped = new THREE.Vector3().copy(ref.current.translation());
         const clampedDistance = Math.max(0.1, Math.min(1, ref.current.lerped.distanceTo(ref.current.translation())));
         ref.current.lerped.lerp(
           ref.current.translation(),
-          delta * (minSpeed + clampedDistance * (maxSpeed - minSpeed))
+          clampedDelta * (minSpeed + clampedDistance * (maxSpeed - minSpeed))
         );
       });
       curve.points[0].copy(j3.current.translation());
@@ -325,13 +413,48 @@ function Band({
       curve.points[2].copy(j1.current.lerped);
       curve.points[3].copy(fixed.current.translation());
 
-      if (band.current?.geometry) {
-        band.current.geometry.setPoints(curve.getPoints(isMobile ? 16 : 32));
+      let pointsChanged = !hasInitialBandPointsRef.current;
+      if (!pointsChanged) {
+        for (let i = 0; i < 4; i++) {
+          if (curve.points[i].distanceToSquared(prevCtrlPts[i]) > BAND_IDLE_EPSILON_SQ) {
+            pointsChanged = true;
+            break;
+          }
+        }
+      }
+
+      if (pointsChanged && band.current?.geometry) {
+        for (let i = 0; i < 4; i++) {
+          prevCtrlPts[i].copy(curve.points[i]);
+        }
+        for (let i = 0; i <= segmentCount; i++) {
+          curve.getPoint(i / segmentCount, sampledPoints[i]);
+        }
+        band.current.geometry.setPoints(sampledPoints);
+        hasInitialBandPointsRef.current = true;
       }
 
       ang.copy(card.current.angvel());
       rot.copy(card.current.rotation());
-      card.current.setAngvel({ x: ang.x, y: ang.y - rot.y * 0.25, z: ang.z });
+      if (!dragged && (Math.abs(rot.y) > 0.005 || Math.abs(ang.y) > 0.005)) {
+        angvelScratch.x = ang.x;
+        angvelScratch.y = ang.y - rot.y * 0.25;
+        angvelScratch.z = ang.z;
+        card.current.setAngvel(angvelScratch, false);
+      }
+
+      if (
+        !dragged &&
+        !pointsChanged &&
+        hasInitialBandPointsRef.current &&
+        performance.now() - lastInteractionRef.current > SETTLE_GRACE_MS &&
+        card.current.isSleeping?.() &&
+        j1.current.isSleeping?.() &&
+        j2.current.isSleeping?.() &&
+        j3.current.isSleeping?.()
+      ) {
+        onIdleChange(true);
+      }
     }
   });
 
@@ -360,11 +483,13 @@ function Band({
             onPointerUp={e => {
               const target = e.target as unknown as HTMLElement;
               target?.releasePointerCapture?.(e.pointerId);
+              lastInteractionRef.current = performance.now();
               drag(false);
             }}
             onPointerDown={e => {
               const target = e.target as unknown as HTMLElement;
               target?.setPointerCapture?.(e.pointerId);
+              wakeBodies();
               drag(new THREE.Vector3().copy(e.point).sub(vec.copy(card.current.translation())));
             }}
           >

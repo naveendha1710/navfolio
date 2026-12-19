@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 
 interface PixelParticle {
   x: number;
@@ -29,8 +29,18 @@ export const PixelDissolveButton = ({
 }: PixelDissolveButtonProps) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const rafRef = useRef<number>(0);
   const [isDissolving, setIsDissolving] = useState(false);
   const [isDissolved, setIsDissolved] = useState(false);
+
+  useEffect(() => {
+    return () => {
+      if (rafRef.current) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = 0;
+      }
+    };
+  }, []);
 
   const triggerDissolve = (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -110,14 +120,15 @@ export const PixelDissolveButton = ({
       }
 
       if (alive) {
-        requestAnimationFrame(render);
+        rafRef.current = requestAnimationFrame(render);
       } else {
+        rafRef.current = 0;
         setIsDissolved(true);
         setIsDissolving(false);
       }
     };
 
-    requestAnimationFrame(render);
+    rafRef.current = requestAnimationFrame(render);
     onClick?.();
   };
 

@@ -87,15 +87,21 @@ const CopyableContactLink = ({
 
 export default function App() {
   const [showCard, setShowCard] = useState(false)
-  const [lanyardReady, setLanyardReady] = useState(false) // delayed mount to let OGL context release
+  const [heroInView, setHeroInView] = useState(true)
+  const [pageVisible, setPageVisible] = useState(() =>
+    typeof document !== 'undefined' ? !document.hidden : true
+  )
   const [showScrollHint, setShowScrollHint] = useState(false)
   const [isBookOpen, setIsBookOpen] = useState(false)
   // Defer FaultyTerminal mount until after the first paint so OGL/WebGL
   // initialisation does not compete with the LCP text render.
   const [faultyReady, setFaultyReady] = useState(false)
 
+  const heroSectionRef = useRef<HTMLDivElement | null>(null)
   const section3Ref = useRef<HTMLDivElement | null>(null)
   const combinedSectionsRef = useRef<HTMLDivElement | null>(null)
+
+  const heroActive = heroInView && pageVisible
 
   const { scrollYProgress: combinedScroll } = useScroll({
     target: combinedSectionsRef,
@@ -141,23 +147,37 @@ export default function App() {
     }
   }, [])
 
-  // Stable callback - won't change between renders
+  // Stable callbacks - won't change between renders
   const handleCardClick = useCallback(() => {
     setShowCard(prev => !prev)
   }, [])
 
-  // Delay Lanyard mount by 250ms after showCard=true so FaultyTerminal's OGL
-  // WebGL context has time to fully release before Three.js creates its own context
+  const handleCloseCard = useCallback(() => {
+    setShowCard(false)
+  }, [])
+
+  // Pause hero WebGL loops whenever Section 1 leaves the viewport or tab is hidden
   useEffect(() => {
-    if (!showCard) {
-      setLanyardReady(false)
-      return
+    const el = heroSectionRef.current
+    if (!el || typeof IntersectionObserver === 'undefined') return
+
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        setHeroInView(entry.isIntersecting)
+      },
+      { threshold: 0.05 }
+    )
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [])
+
+  useEffect(() => {
+    const handleVisibilityChange = () => {
+      setPageVisible(!document.hidden)
     }
-    const timer = setTimeout(() => {
-      setLanyardReady(true)
-    }, 250)
-    return () => clearTimeout(timer)
-  }, [showCard])
+    document.addEventListener('visibilitychange', handleVisibilityChange)
+    return () => document.removeEventListener('visibilitychange', handleVisibilityChange)
+  }, [])
 
   // Stable callback - won't cause re-renders on InteractiveBook parent
   const handleBookOpenChange = useCallback((isOpen: boolean) => {
@@ -204,7 +224,7 @@ export default function App() {
       />
 
       {/* Section 1: Hero */}
-      <div className="relative min-h-screen w-full overflow-hidden">
+      <div ref={heroSectionRef} className="relative min-h-screen w-full overflow-hidden">
         {/* FaultyTerminal — lazy + deferred so WebGL doesn't block first paint */}
         <div className="fixed inset-0 z-0 opacity-90 pointer-events-none">
           {faultyReady && (
@@ -214,7 +234,8 @@ export default function App() {
                 gridMul={FAULTY_GRID_MUL}
                 digitSize={1.1}
                 timeScale={1}
-                pause={false}
+                pause={!heroActive}
+                lowPower={showCard}
                 scanlineIntensity={1}
                 glitchAmount={1}
                 flickerAmount={1}
@@ -242,7 +263,12 @@ export default function App() {
         <div className={lanyardContainerClass}>
           {showCard && (
             <Suspense fallback={null}>
-              <Lanyard position={LANYARD_POSITION} gravity={LANYARD_GRAVITY} />
+              <Lanyard
+                position={LANYARD_POSITION}
+                gravity={LANYARD_GRAVITY}
+                active={heroActive && showCard}
+                onClose={handleCloseCard}
+              />
             </Suspense>
           )}
         </div>
